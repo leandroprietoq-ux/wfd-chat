@@ -23,11 +23,26 @@ class ChatService : Service() {
         startForeground(1, Notification.Builder(this, "s")
             .setContentTitle("WFD Chat Hosting activo")
             .setSmallIcon(android.R.drawable.stat_notify_chat).build())
-        if (server == null) thread {
+        if (server == null) {
+        getSystemService(android.net.wifi.WifiManager::class.java)
+            .createMulticastLock("wfd").acquire()
+        thread {
+            try {
+                val udp = java.net.DatagramSocket(5051)
+                while (true) {
+                    val p = java.net.DatagramPacket(ByteArray(16), 16)
+                    udp.receive(p)
+                    if (String(p.data, 0, p.length) == "WFD?")
+                        udp.send(java.net.DatagramPacket("WFD!".toByteArray(), 4, p.socketAddress))
+                }
+            } catch (_: Exception) {}
+        }
+        thread {
             try {
                 val s = ServerSocket(5050).also { server = it }
                 while (true) { val c = s.accept(); thread { handle(c) } }
             } catch (_: Exception) { stopSelf() }
+        }
         }
         return START_STICKY
     }
@@ -36,6 +51,7 @@ class ChatService : Service() {
         var name: String? = null
         try {
             socket.use {
+                it.soTimeout = 30000
                 val input = it.getInputStream().bufferedReader()
                 val out = PrintWriter(it.getOutputStream().bufferedWriter(), true)
                 val wanted = JSONObject(input.readLine()).getString("name").trim()
@@ -47,7 +63,9 @@ class ChatService : Service() {
                 sendUsers()
                 while (true) {
                     val line = input.readLine() ?: break
-                    val text = JSONObject(line).getString("text")
+                    val o = JSONObject(line)
+                    if (o.has("ping")) { send(out, JSONObject().put("type", "pong")); continue }
+                    val text = o.getString("text")
                     broadcast(JSONObject().put("type", "msg").put("from", wanted).put("text", text))
                 }
             }
