@@ -5,9 +5,11 @@ import android.content.Intent
 import android.os.IBinder
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.PrintWriter
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
@@ -61,18 +63,44 @@ class ChatService : Service() {
                 }
                 name = wanted
                 sendUsers()
+                history(wanted).forEach { h -> send(out, h) }
                 while (true) {
-                    val line = input.readLine() ?: break
-                    val o = JSONObject(line)
+                    val o = JSONObject(input.readLine() ?: break)
                     if (o.has("ping")) { send(out, JSONObject().put("type", "pong")); continue }
-                    val text = o.getString("text")
-                    broadcast(JSONObject().put("type", "msg").put("from", wanted).put("text", text))
+                    if (o.has("get")) {
+                        val f = File(File(filesDir, "files"), File(o.getString("get")).name)
+                        if (f.isFile) send(out, JSONObject().put("type", "file")
+                            .put("name", o.optString("name")).put("data", f.readText()))
+                        continue
+                    }
+                    val to = o.optString("to")
+                    val m = JSONObject().put("type", "msg").put("from", wanted).put("to", to)
+                        .put("text", o.getString("text"))
+                    if (o.has("data")) {
+                        val id = UUID.randomUUID().toString()
+                        File(filesDir, "files").mkdirs()
+                        File(File(filesDir, "files"), id).writeText(o.getString("data"))
+                        m.put("file", id)
+                    }
+                    synchronized(lock) { File(filesDir, "history.jsonl").appendText(m.toString() + "\n") }
+                    if (to.isEmpty()) broadcast(m)
+                    else setOf(to, wanted).forEach { u -> users[u]?.let { w -> send(w, m) } }
                 }
             }
         } catch (_: Exception) {
         } finally {
             name?.let { users.remove(it); sendUsers() }
         }
+    }
+
+    private val lock = Any()
+
+    private fun history(user: String): List<JSONObject> = synchronized(lock) {
+        val f = File(filesDir, "history.jsonl")
+        if (!f.exists()) emptyList()
+        else f.readLines().map { JSONObject(it) }.filter {
+            it.optString("to").isEmpty() || it.optString("to") == user || it.optString("from") == user
+        }.takeLast(200)
     }
 
     private fun send(out: PrintWriter, o: JSONObject) = synchronized(out) { out.println(o.toString()) }
